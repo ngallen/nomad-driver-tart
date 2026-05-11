@@ -34,6 +34,16 @@ type TaskConfig struct {
 
 	// Directories is a blocklist of host directories to mount into the VM
 	Directories []DirectoryMount `codec:"directory"`
+
+	// IPSentinelPath, if non-empty, is an absolute path on the host where the
+	// driver will write the VM's NAT IP address once the VM is reachable, and
+	// remove it during StopTask/DestroyTask. The write is best-effort and never
+	// fails the task; the remove is idempotent.
+	//
+	// Useful for coordinating host-side processes (e.g. a launchd-supervised
+	// port-forwarder watching the file via KeepAlive.PathState) with the VM's
+	// lifecycle without requiring those processes to poll Nomad or tart.
+	IPSentinelPath string `codec:"ip_sentinel_path"`
 }
 
 type Auth struct {
@@ -97,6 +107,11 @@ var (
 				"tag":      hclspec.NewAttr("tag", "string", false),
 			})),
 		})),
+
+		// Optional absolute path on the host. If set, the driver writes the
+		// VM's NAT IP to this file once reachable and removes it on stop. See
+		// the TaskConfig.IPSentinelPath comment for the use case.
+		"ip_sentinel_path": hclspec.NewAttr("ip_sentinel_path", "string", false),
 	})
 )
 

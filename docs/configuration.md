@@ -69,6 +69,8 @@ The following parameters go under the task’s driver config block `task { drive
     - `tag` (string): Add a custom tag (emitted as `tag=<value>`).
   - Each block generates a `--dir=<spec>` argument to Tart.
 
+- `ip_sentinel_path` (string, optional): Absolute host path. When set, the driver writes the VM's NAT IP to this file once the VM is reachable and removes it during `StopTask`/`DestroyTask`. Useful for coordinating host-side processes (e.g. a launchd-supervised port-forwarder watching the path via `KeepAlive.PathState`) with the VM's lifecycle without requiring those processes to poll Nomad or Tart. Writes are best-effort; failures are logged but never fail the task.
+
 
 ## VM Resources (CPU, Memory)
 

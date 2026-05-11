@@ -70,6 +70,12 @@ type VirtualizationClient interface {
 	// List returns a list of all virtual machines.
 	List(ctx context.Context) ([]VMInfo, error)
 
+	// IPAddress returns the current IP address assigned to a running VM.
+	// May return an empty string and a non-nil error while the VM is still
+	// booting and the address hasn't been leased yet; callers polling for
+	// reachability should retry.
+	IPAddress(ctx context.Context, vmName string) (string, error)
+
 	// Exec executes a command on the VM, similar to SSH.
 	// 'user' specifies the user to run the command as.
 	// Returns the command output or an error.

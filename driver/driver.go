@@ -265,14 +265,15 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 
 	h := &taskHandle{
-		exec:         execImpl,
-		pluginClient: pluginClient,
-		pid:          ps.Pid,
-		taskConfig:   cfg,
-		state:        drivers.TaskStateRunning,
-		startedAt:    time.Now().Round(time.Millisecond),
-		logger:       d.logger,
-		doneCh:       make(chan struct{}),
+		exec:           execImpl,
+		pluginClient:   pluginClient,
+		pid:            ps.Pid,
+		taskConfig:     cfg,
+		state:          drivers.TaskStateRunning,
+		startedAt:      time.Now().Round(time.Millisecond),
+		logger:         d.logger,
+		doneCh:         make(chan struct{}),
+		ipSentinelPath: taskConfig.IPSentinelPath,
 	}
 
 	stdoutFile, err := os.OpenFile(cfg.StdoutPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -297,6 +298,13 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		// Run syslog streaming with retry/backoff until it connects or context cancels
 		d.streamSyslogWithRetry(syslogCtx, vmConfig, stdoutFile, stderrFile)
 	}()
+
+	// If configured, poll for the VM's IP and write it to the sentinel file
+	// once known. Used to coordinate host-side processes with the VM's lifecycle.
+	if taskConfig.IPSentinelPath != "" {
+		go d.maintainIPSentinel(syslogCtx, vmConfig, taskConfig.IPSentinelPath)
+	}
+
 	d.tasks.Set(cfg.ID, h)
 	go h.run()
 
@@ -428,6 +436,11 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 		return drivers.ErrTaskNotFound
 	}
 
+	// Remove the IP sentinel BEFORE stopping the VM so any host-side consumer
+	// watching the file (e.g. launchd PathState) tears down its forwarder
+	// before the VM goes away.
+	d.removeIPSentinel(handle.ipSentinelPath)
+
 	var allocVMName string
 	if handle.taskConfig != nil && !handle.pullOnly {
 		allocVMName = d.generateVMName(handle.taskConfig.AllocID)
@@ -473,6 +486,9 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 	if handle.IsRunning() && !force {
 		return fmt.Errorf("cannot destroy running task")
 	}
+
+	// Idempotent — safe even if StopTask already removed it.
+	d.removeIPSentinel(handle.ipSentinelPath)
 
 	if handle.pluginClient != nil && !handle.pluginClient.Exited() {
 		if handle.exec != nil {
@@ -636,6 +652,67 @@ func (d *Driver) streamSyslogWithRetry(ctx context.Context, vmConfig VMConfig, s
 
 		// Exec returned without error; streaming ended or succeeded then exited.
 		return
+	}
+}
+
+// waitForVMIP polls until the VM has an assigned IP or ctx is cancelled.
+// Returns "" only on cancellation. Tart's CLI has no event for "IP assigned"
+// so polling is structurally required.
+func (d *Driver) waitForVMIP(ctx context.Context, vmName string) string {
+	backoff := 500 * time.Millisecond
+	const maxBackoff = 10 * time.Second
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ""
+		default:
+		}
+
+		if ip, err := d.client.IPAddress(ctx, vmName); err == nil && ip != "" {
+			return ip
+		}
+
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(backoff):
+		}
+
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+}
+
+// maintainIPSentinel waits for the VM IP, then writes it to sentinelPath.
+// Best-effort: failures are logged but never bubble up. Respects context
+// cancellation so a stopped task doesn't leave the goroutine spinning.
+func (d *Driver) maintainIPSentinel(ctx context.Context, vmConfig VMConfig, sentinelPath string) {
+	ip := d.waitForVMIP(ctx, d.generateVMName(vmConfig.NomadConfig.AllocID))
+	if ip == "" {
+		return
+	}
+	if err := os.WriteFile(sentinelPath, []byte(ip+"\n"), 0644); err != nil {
+		d.logger.Warn("failed to write VM IP sentinel",
+			"path", sentinelPath, "ip", ip, "error", err)
+		return
+	}
+	d.logger.Info("wrote VM IP sentinel", "path", sentinelPath, "ip", ip)
+}
+
+// removeIPSentinel is a no-op when sentinelPath is empty or the file is
+// already gone. Other errors are logged but not returned so they can't break
+// task teardown.
+func (d *Driver) removeIPSentinel(sentinelPath string) {
+	if sentinelPath == "" {
+		return
+	}
+	if err := os.Remove(sentinelPath); err != nil && !os.IsNotExist(err) {
+		d.logger.Warn("failed to remove VM IP sentinel", "path", sentinelPath, "error", err)
 	}
 }
 

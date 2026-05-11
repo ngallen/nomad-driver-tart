@@ -53,6 +53,12 @@ type taskHandle struct {
 	// pullOnly indicates this task is a short-lived image prefetch; the
 	// driver must skip VM-lifecycle operations (run/stop/delete) for it.
 	pullOnly bool
+
+	// ipSentinelPath is an optional absolute host path where the driver
+	// writes the VM's IP once reachable. Empty when the feature isn't
+	// configured. Stored on the handle so StopTask/DestroyTask can remove
+	// the file without re-decoding the driver config.
+	ipSentinelPath string
 }
 
 // TaskStatus returns the current status of the task
